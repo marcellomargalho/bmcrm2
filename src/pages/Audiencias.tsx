@@ -744,7 +744,18 @@ export function Audiencias() {
       });
 
       if (error) {
-        throw new Error(error.message || 'Erro ao chamar função de WhatsApp.');
+        let serverMsg = error.message || 'Erro ao chamar função de WhatsApp.';
+        try {
+          const ctx = (error as any).context;
+          if (ctx && typeof ctx.json === 'function') {
+            const errBody = await ctx.json();
+            const detail = errBody?.results?.find((r: any) => !r.success)?.error || errBody?.error;
+            if (detail) serverMsg = detail;
+          }
+        } catch {
+          // ignore parse error
+        }
+        throw new Error(serverMsg);
       }
       if (!data?.success) {
         const detail = data?.results?.find((r: any) => !r.success)?.error || data?.error || 'Falha ao enviar mensagem via Z-API.';

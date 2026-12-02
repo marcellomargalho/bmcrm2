@@ -135,15 +135,19 @@ serve(async (req) => {
     })
   }
 
-  const jwt = authHeader.replace(/^Bearer\s+/i, '').trim()
   const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ''
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? ''
 
   const supabase = createClient(supabaseUrl, serviceRoleKey)
+  const supabaseClient = createClient(supabaseUrl, anonKey, {
+    global: { headers: { Authorization: authHeader } },
+  })
+
   const {
     data: { user },
     error: authError,
-  } = await supabase.auth.getUser(jwt)
+  } = await supabaseClient.auth.getUser()
 
   if (authError || !user) {
     return new Response(JSON.stringify({ error: 'Sessão inválida ou expirada.' }), {
@@ -180,12 +184,12 @@ serve(async (req) => {
 
     const { data: hearing, error: hearingError } = await supabase
       .from('hearings')
-      .select('*, processes(clients(phone))')
+      .select('*')
       .eq('id', body.hearingId)
       .maybeSingle()
 
     if (hearingError || !hearing) {
-      return new Response(JSON.stringify({ error: 'Audiência não encontrada.' }), {
+      return new Response(JSON.stringify({ error: hearingError?.message || 'Audiência não encontrada.' }), {
         status: 404,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
