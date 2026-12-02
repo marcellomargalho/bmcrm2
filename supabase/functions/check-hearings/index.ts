@@ -52,9 +52,12 @@ serve(async (req) => {
 
     // ─── RESEND_API_KEY e Z-API somente do ambiente (nunca da tabela) ─
     const apiKey = Deno.env.get('RESEND_API_KEY')
-    const zapiInstanceId = Deno.env.get('ZAPI_INSTANCE_ID')?.trim()
-    const zapiToken = Deno.env.get('ZAPI_TOKEN')?.trim()
-    const zapiClientToken = Deno.env.get('ZAPI_CLIENT_TOKEN')?.trim()
+    const cleanVal = (v?: string | null) => (v ? v.trim().replace(/^["']+|["']+$/g, '').trim() : '')
+    const rawInstance = cleanVal(Deno.env.get('ZAPI_INSTANCE_ID'))
+    const rawToken = cleanVal(Deno.env.get('ZAPI_TOKEN'))
+    const zapiInstanceId = rawInstance.match(/\/instances\/([^/]+)/i)?.[1]?.trim() || rawInstance
+    const zapiToken = rawToken.match(/\/token\/([^/]+)/i)?.[1]?.trim() || rawToken
+    const zapiClientToken = cleanVal(Deno.env.get('ZAPI_CLIENT_TOKEN')) || undefined
     const zapiConfigured = Boolean(zapiInstanceId && zapiToken)
 
     const seniorEmail = settings?.senior_email || 'brendamargalho.adv@gmail.com'

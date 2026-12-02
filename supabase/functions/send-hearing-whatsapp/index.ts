@@ -69,6 +69,28 @@ function buildHearingMessage(hearing: any): string {
   return lines.join('\n')
 }
 
+function cleanSecret(val?: string | null): string {
+  if (!val) return ''
+  return val.trim().replace(/^["']+|["']+$/g, '').trim()
+}
+
+function extractZapiInstanceId(raw?: string | null): string {
+  const cleaned = cleanSecret(raw)
+  const match = cleaned.match(/\/instances\/([^/]+)/i)
+  return match ? match[1].trim() : cleaned
+}
+
+function extractZapiToken(raw?: string | null): string {
+  const cleaned = cleanSecret(raw)
+  const match = cleaned.match(/\/token\/([^/]+)/i)
+  return match ? match[1].trim() : cleaned
+}
+
+function maskSecret(val: string): string {
+  if (val.length <= 8) return `(${val.length} chars)`
+  return `${val.slice(0, 4)}...${val.slice(-4)} (${val.length} chars)`
+}
+
 async function sendZapiText({
   instanceId,
   token,
@@ -99,9 +121,10 @@ async function sendZapiText({
 
     const data = await res.json().catch(() => ({}))
     if (!res.ok || data?.error) {
+      const baseErr = data?.message || data?.error || `HTTP ${res.status} ao chamar Z-API.`
       return {
         success: false,
-        error: data?.message || data?.error || `HTTP ${res.status} ao chamar Z-API.`,
+        error: `${baseErr} [Instância: ${maskSecret(instanceId)} | Token: ${maskSecret(token)}]`,
       }
     }
 
@@ -157,9 +180,9 @@ serve(async (req) => {
   }
 
   // ─── 2. Ler credenciais Z-API dos Secrets ─────────────────────────────
-  const instanceId = Deno.env.get('ZAPI_INSTANCE_ID')?.trim()
-  const zapiToken = Deno.env.get('ZAPI_TOKEN')?.trim()
-  const clientToken = Deno.env.get('ZAPI_CLIENT_TOKEN')?.trim()
+  const instanceId = extractZapiInstanceId(Deno.env.get('ZAPI_INSTANCE_ID'))
+  const zapiToken = extractZapiToken(Deno.env.get('ZAPI_TOKEN'))
+  const clientToken = cleanSecret(Deno.env.get('ZAPI_CLIENT_TOKEN')) || undefined
 
   if (!instanceId || !zapiToken) {
     return new Response(
