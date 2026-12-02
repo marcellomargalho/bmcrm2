@@ -4,7 +4,7 @@ import {
   Calendar, Clock, Plus, Loader2, AlertCircle, RefreshCw, Trash2, Edit2,
   X, Check, FileText, CheckCircle2, AlertTriangle, Upload, Eye, FileCheck,
   Search, Filter, ExternalLink, Mail, ShieldAlert, FileSpreadsheet, ArrowRight,
-  ChevronLeft, ChevronRight
+  ChevronLeft, ChevronRight, MessageCircle, Send
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { supabase } from '@/lib/supabase';
@@ -27,6 +27,7 @@ interface Hearing {
   link: string | null;
   observations: string | null;
   notification_emails?: string | null;
+  notification_phones?: string | null;
   status: 'cadastrada' | 'notificacao_1dia_enviada' | 'notificacao_15min_enviada' | 'concluida' | 'cancelada';
   created_at?: string;
   updated_at?: string;
@@ -44,7 +45,8 @@ interface ProcessOption {
 interface HearingLog {
   id: string;
   hearing_id: string;
-  notification_type: '1_day_before' | '15_minutes_before';
+  notification_type: '1_day_before' | '15_minutes_before' | 'manual_whatsapp';
+  channel?: 'email' | 'whatsapp';
   recipient: string;
   status: 'success' | 'error';
   error_message: string | null;
@@ -134,11 +136,18 @@ export function Audiencias() {
     link: '',
     observations: '',
     notification_emails: '',
+    notification_phones: '',
     status: 'cadastrada' as Hearing['status'],
   });
 
   const [submittingHearing, setSubmittingHearing] = useState(false);
   const [submittingImport, setSubmittingImport] = useState(false);
+
+  // Disparo pontual WhatsApp (Z-API)
+  const [whatsappModalHearing, setWhatsappModalHearing] = useState<Hearing | null>(null);
+  const [whatsappModalPhones, setWhatsappModalPhones] = useState('');
+  const [whatsappModalMessage, setWhatsappModalMessage] = useState('');
+  const [sendingWhatsapp, setSendingWhatsapp] = useState(false);
 
   // Importações
   const [csvText, setCsvText] = useState('');
@@ -147,14 +156,22 @@ export function Audiencias() {
   const [pdfRawText, setPdfRawText] = useState('');
   const [isPdfReviewOpen, setIsPdfReviewOpen] = useState(false);
 
-  // Email Config
-  const [emailConfig, setEmailConfig] = useState<{ senior_email: string; team_emails: string[] }>({
+  // Email & WhatsApp Config
+  const [emailConfig, setEmailConfig] = useState<{
+    senior_email: string;
+    team_emails: string[];
+    whatsapp_enabled: boolean;
+    whatsapp_phones: string[];
+  }>({
     senior_email: 'brendamargalho.adv@gmail.com',
     team_emails: [],
+    whatsapp_enabled: false,
+    whatsapp_phones: [],
   });
   const [showConfig, setShowConfig] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
   const [newTeamEmail, setNewTeamEmail] = useState('');
+  const [newWhatsappPhone, setNewWhatsappPhone] = useState('');
 
   // Mês View State
   const [monthViewDate, setMonthViewDate] = useState(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
@@ -168,7 +185,11 @@ export function Audiencias() {
     try {
       const [{ data: hData }, { data: settings }] = await Promise.all([
         supabase.from('hearings').select('*').order('hearing_date', { ascending: true }),
-        supabase.from('email_notification_settings').select('senior_email, team_emails').limit(1).maybeSingle(),
+        supabase
+          .from('email_notification_settings')
+          .select('senior_email, team_emails, whatsapp_enabled, whatsapp_phones')
+          .limit(1)
+          .maybeSingle(),
       ]);
 
       const hList = hData || [];
@@ -178,6 +199,8 @@ export function Audiencias() {
         setEmailConfig({
           senior_email: settings.senior_email || 'brendamargalho.adv@gmail.com',
           team_emails: settings.team_emails || [],
+          whatsapp_enabled: Boolean(settings.whatsapp_enabled),
+          whatsapp_phones: Array.isArray(settings.whatsapp_phones) ? settings.whatsapp_phones : [],
         });
       }
     } catch (err) {
@@ -254,6 +277,7 @@ export function Audiencias() {
       link: '',
       observations: '',
       notification_emails: emailConfig.senior_email || '',
+      notification_phones: emailConfig.whatsapp_phones.join(', '),
       status: 'cadastrada',
     });
     setIsModalOpen(true);
@@ -274,6 +298,7 @@ export function Audiencias() {
       link: h.link || '',
       observations: h.observations || '',
       notification_emails: h.notification_emails || '',
+      notification_phones: h.notification_phones || '',
       status: h.status,
     });
     setIsModalOpen(true);
@@ -309,6 +334,7 @@ export function Audiencias() {
         link: formData.link || null,
         observations: formData.observations || null,
         notification_emails: formData.notification_emails || null,
+        notification_phones: formData.notification_phones || null,
         status: formData.status,
       };
 
@@ -644,6 +670,109 @@ export function Audiencias() {
     }));
   };
 
+  const handleAddWhatsappPhone = () => {
+    const digits = newWhatsappPhone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      toast.error('Digite um número válido com DDD (ex: 91999999999 ou 5591999999999).');
+      return;
+    }
+    const normalized = digits.startsWith('55') && digits.length >= 12 ? digits : `55${digits}`;
+    if (emailConfig.whatsapp_phones.includes(normalized)) {
+      toast.error('Número já adicionado.');
+      return;
+    }
+    setEmailConfig(prev => ({
+      ...prev,
+      whatsapp_phones: [...prev.whatsapp_phones, normalized],
+    }));
+    setNewWhatsappPhone('');
+  };
+
+  const handleRemoveWhatsappPhone = (phone: string) => {
+    setEmailConfig(prev => ({
+      ...prev,
+      whatsapp_phones: prev.whatsapp_phones.filter(p => p !== phone),
+    }));
+  };
+
+  const handleOpenWhatsappModal = (h: Hearing) => {
+    const dateBR = new Date(h.hearing_date + 'T00:00:00').toLocaleDateString('pt-BR');
+    const timeHM = (h.hearing_time || '').slice(0, 5);
+    const typeLabel = h.hearing_type === 'Outro' ? h.custom_hearing_type || 'Outro' : h.hearing_type;
+
+    const lines = [
+      '*Lembrete de Audiência*',
+      '',
+      `*Processo:* ${h.process_number}`,
+      `*Cliente:* ${h.client_name}`,
+      `*Tipo:* ${typeLabel}`,
+      `*Data:* ${dateBR} às ${timeHM}`,
+    ];
+    if (h.comarca) lines.push(`*Comarca:* ${h.comarca}`);
+    if (h.subject) lines.push(`*Assunto:* ${h.subject}`);
+    if (h.link) lines.push(`*Sala Virtual:* ${h.link}`);
+    if (h.observations) lines.push(`*Obs.:* ${h.observations}`);
+    lines.push('', '_Brenda Margalho Advocacia_');
+
+    setWhatsappModalHearing(h);
+    setWhatsappModalPhones(h.notification_phones || emailConfig.whatsapp_phones.join(', '));
+    setWhatsappModalMessage(lines.join('\n'));
+  };
+
+  const handleSendWhatsappNow = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!whatsappModalHearing || sendingWhatsapp) return;
+
+    const phones = whatsappModalPhones
+      .split(',')
+      .map(p => p.trim())
+      .filter(Boolean);
+
+    if (phones.length === 0) {
+      toast.error('Informe pelo menos um número de WhatsApp com DDD.');
+      return;
+    }
+
+    setSendingWhatsapp(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('send-hearing-whatsapp', {
+        body: {
+          hearingId: whatsappModalHearing.id,
+          phones,
+          customMessage: whatsappModalMessage,
+        },
+      });
+
+      if (error) {
+        throw new Error(error.message || 'Erro ao chamar função de WhatsApp.');
+      }
+      if (!data?.success) {
+        const detail = data?.results?.find((r: any) => !r.success)?.error || data?.error || 'Falha ao enviar mensagem via Z-API.';
+        throw new Error(detail);
+      }
+
+      toast.success(`WhatsApp enviado com sucesso para ${data.sentCount} destinatário(s)!`);
+      setWhatsappModalHearing(null);
+
+      if (activeTab === 'logs') {
+        const { data: logsData } = await supabase
+          .from('hearing_logs')
+          .select('*, hearings(process_number, client_name)')
+          .order('sent_at', { ascending: false })
+          .limit(50);
+        if (logsData) {
+          setLogs(logsData as any[]);
+          setCached('audiencias_logs', logsData);
+        }
+      }
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err.message || 'Erro ao disparar WhatsApp via Z-API.');
+    } finally {
+      setSendingWhatsapp(false);
+    }
+  };
+
   const handleSaveEmailConfig = async () => {
     setSavingConfig(true);
     try {
@@ -653,6 +782,8 @@ export function Audiencias() {
       const payload = {
         senior_email: emailConfig.senior_email,
         team_emails: emailConfig.team_emails,
+        whatsapp_enabled: emailConfig.whatsapp_enabled,
+        whatsapp_phones: emailConfig.whatsapp_phones,
         updated_at: new Date().toISOString(),
       };
 
@@ -838,6 +969,13 @@ export function Audiencias() {
                             </div>
                           </div>
                           <div className="flex items-center gap-1 flex-shrink-0">
+                            <button
+                              onClick={() => handleOpenWhatsappModal(h)}
+                              className="p-1.5 rounded-lg hover:bg-emerald-500/15 text-outline hover:text-emerald-400 transition-colors"
+                              title="Disparar WhatsApp (Z-API)"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               onClick={() => handleOpenEditModal(h)}
                               className="p-1.5 rounded-lg hover:bg-surface-container-highest text-outline hover:text-on-surface transition-colors"
@@ -1107,6 +1245,13 @@ export function Audiencias() {
                                 </>
                               )}
                               <button
+                                onClick={() => handleOpenWhatsappModal(h)}
+                                className="p-1.5 hover:bg-emerald-500/15 text-emerald-400 rounded-lg transition-colors"
+                                title="Disparar WhatsApp (Z-API)"
+                              >
+                                <MessageCircle className="w-4 h-4" />
+                              </button>
+                              <button
                                 onClick={() => handleOpenEditModal(h)}
                                 className="p-1.5 hover:bg-surface-container-highest text-outline hover:text-on-surface rounded-lg transition-colors"
                                 title="Editar"
@@ -1282,9 +1427,9 @@ export function Audiencias() {
           <div className="bg-surface-container-low p-6 rounded-3xl border border-outline-variant/10 space-y-4">
             <div>
               <h4 className="font-headline font-bold text-on-surface text-base flex items-center gap-2">
-                <Mail className="w-5 h-5 text-secondary" /> Histórico de Disparos de E-mail
+                <Mail className="w-5 h-5 text-secondary" /> Histórico de Disparos (E-mail e WhatsApp)
               </h4>
-              <p className="text-xs text-outline mt-1">Monitore as tentativas de envio das notificações automáticas de 1 dia e 15 minutos antes.</p>
+              <p className="text-xs text-outline mt-1">Monitore os envios automáticos (1 dia e 15 min antes) e os disparos pontuais via Z-API.</p>
             </div>
 
             {logs.length === 0 ? (
@@ -1313,7 +1458,23 @@ export function Audiencias() {
                         <td className="px-6 py-4 font-mono font-bold text-secondary">{l.hearings?.process_number || '—'}</td>
                         <td className="px-6 py-4 font-medium text-on-surface">{l.hearings?.client_name || '—'}</td>
                         <td className="px-6 py-4 whitespace-nowrap font-bold">
-                          {l.notification_type === '1_day_before' ? '📅 1 Dia Antes' : '⚖️ 15 Min Antes'}
+                          <div className="flex items-center gap-2">
+                            <span className={cn(
+                              'px-1.5 py-0.5 rounded text-[9px] font-black uppercase',
+                              l.channel === 'whatsapp'
+                                ? 'bg-emerald-500/15 text-emerald-400'
+                                : 'bg-secondary/15 text-secondary'
+                            )}>
+                              {l.channel === 'whatsapp' ? 'WhatsApp' : 'E-mail'}
+                            </span>
+                            <span>
+                              {l.notification_type === 'manual_whatsapp'
+                                ? '📲 Disparo Pontual'
+                                : l.notification_type === '1_day_before'
+                                  ? '📅 1 Dia Antes'
+                                  : '⚖️ 15 Min Antes'}
+                            </span>
+                          </div>
                         </td>
                         <td className="px-6 py-4 max-w-[200px] truncate" title={l.recipient}>{l.recipient}</td>
                         <td className="px-6 py-4">
@@ -1503,6 +1664,19 @@ export function Audiencias() {
                     className="w-full bg-surface-container-highest border border-outline-variant/10 rounded-xl px-4 py-3 text-on-surface focus:ring-2 focus:ring-secondary focus:outline-none"
                   />
                   <p className="text-[9px] text-outline mt-0.5">Se deixado em branco, enviará para o e-mail sênior/equipe configurados globalmente.</p>
+                </div>
+
+                {/* Destinatários WhatsApp (Z-API) */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-outline uppercase tracking-wider">WhatsApp para Notificação (separados por vírgula)</label>
+                  <input
+                    type="text"
+                    value={formData.notification_phones}
+                    onChange={e => setFormData({ ...formData, notification_phones: e.target.value })}
+                    placeholder="5591999999999, 5591988888888"
+                    className="w-full bg-surface-container-highest border border-outline-variant/10 rounded-xl px-4 py-3 text-on-surface focus:ring-2 focus:ring-secondary focus:outline-none"
+                  />
+                  <p className="text-[9px] text-outline mt-0.5">Opcional. Se vazio, usa os números globais configurados para WhatsApp (quando ativado).</p>
                 </div>
 
                 {/* Observações */}
@@ -1774,7 +1948,7 @@ export function Audiencias() {
                 </button>
               </div>
 
-              <div className="p-6 space-y-5 text-xs">
+              <div className="p-6 space-y-5 text-xs overflow-y-auto custom-scrollbar">
                 {/* E-mail Principal */}
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-bold text-outline uppercase tracking-wider">Destinatário Principal (Sênior)</label>
@@ -1827,6 +2001,61 @@ export function Audiencias() {
                   </div>
                 </div>
 
+                {/* WhatsApp (Z-API) */}
+                <div className="space-y-2.5 border-t border-outline-variant/10 pt-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <MessageCircle className="w-4 h-4 text-emerald-400" />
+                      <label className="text-[10px] font-bold text-outline uppercase tracking-wider">WhatsApp Automático (Z-API)</label>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEmailConfig(prev => ({ ...prev, whatsapp_enabled: !prev.whatsapp_enabled }))}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border transition-colors',
+                        emailConfig.whatsapp_enabled
+                          ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                          : 'bg-surface-container-high text-outline border-outline-variant/15'
+                      )}
+                    >
+                      {emailConfig.whatsapp_enabled ? 'Ativado' : 'Desativado'}
+                    </button>
+                  </div>
+
+                  {emailConfig.whatsapp_phones.length === 0 ? (
+                    <p className="text-[10px] text-outline italic py-1">Nenhum número WhatsApp global cadastrado.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                      {emailConfig.whatsapp_phones.map(phone => (
+                        <span key={phone} className="bg-emerald-500/15 text-emerald-400 border border-emerald-500/20 text-[9px] px-2 py-0.5 rounded-lg flex items-center gap-1.5 font-bold font-mono">
+                          +{phone}
+                          <button type="button" onClick={() => handleRemoveWhatsappPhone(phone)} className="hover:text-red-400">
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newWhatsappPhone}
+                      onChange={e => setNewWhatsappPhone(e.target.value)}
+                      placeholder="5591999999999 (com DDD)"
+                      className="flex-1 bg-surface-container-high border border-outline-variant/10 rounded-xl px-3 py-2 text-xs text-on-surface outline-none focus:border-emerald-500/40"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddWhatsappPhone}
+                      className="px-3 py-2 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/20 text-emerald-400 font-black uppercase text-[10px] rounded-xl transition-all"
+                    >
+                      Adicionar
+                    </button>
+                  </div>
+                  <p className="text-[9px] text-outline">Disparos pontuais pelo botão do WhatsApp funcionam mesmo com o automático desativado.</p>
+                </div>
+
                  <div className="flex justify-end gap-3 pt-4 border-t border-outline-variant/10 shrink-0">
                   <button
                     type="button"
@@ -1846,6 +2075,88 @@ export function Audiencias() {
                   </button>
                 </div>
               </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* ─── MODAL DE DISPARO PONTUAL WHATSAPP (Z-API) ──────────────────────── */}
+      <AnimatePresence>
+        {whatsappModalHearing && (
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[210] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-surface-container w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden border border-outline-variant/20 max-h-[90vh] flex flex-col"
+            >
+              <div className="p-6 border-b border-outline-variant/10 flex justify-between items-center bg-surface-container-low shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-500/15 flex items-center justify-center text-emerald-400">
+                    <MessageCircle className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-headline font-bold text-base text-on-surface">Disparar WhatsApp (Z-API)</h3>
+                    <p className="text-[10px] text-outline">
+                      {whatsappModalHearing.client_name} · {whatsappModalHearing.process_number}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setWhatsappModalHearing(null)}
+                  className="p-2 hover:bg-surface-container-high rounded-full text-outline hover:text-on-surface transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSendWhatsappNow} className="p-6 space-y-4 text-xs overflow-y-auto custom-scrollbar">
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-bold text-outline uppercase tracking-wider">
+                    Números WhatsApp (separados por vírgula) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={whatsappModalPhones}
+                    onChange={e => setWhatsappModalPhones(e.target.value)}
+                    placeholder="5591999999999, 5591988888888"
+                    className="w-full bg-surface-container-highest border border-outline-variant/10 rounded-xl px-4 py-3 text-on-surface focus:ring-2 focus:ring-emerald-500/60 focus:outline-none font-mono"
+                  />
+                  <p className="text-[9px] text-outline">Informe com DDI e DDD (ex: 5591999999999) ou apenas DDD + número.</p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-bold text-outline uppercase tracking-wider">
+                    Mensagem
+                  </label>
+                  <textarea
+                    rows={9}
+                    required
+                    value={whatsappModalMessage}
+                    onChange={e => setWhatsappModalMessage(e.target.value)}
+                    className="w-full bg-surface-container-highest border border-outline-variant/10 rounded-xl px-4 py-3 text-on-surface focus:ring-2 focus:ring-emerald-500/60 focus:outline-none leading-relaxed"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-3 pt-4 border-t border-outline-variant/10">
+                  <button
+                    type="button"
+                    onClick={() => setWhatsappModalHearing(null)}
+                    className="px-4 py-2 hover:bg-surface-container-high text-on-surface rounded-xl font-bold"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={sendingWhatsapp}
+                    className="px-5 py-2.5 bg-emerald-500 text-white hover:bg-emerald-600 rounded-xl font-black uppercase tracking-wider transition-all flex items-center gap-2 disabled:opacity-50"
+                  >
+                    {sendingWhatsapp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    Enviar agora
+                  </button>
+                </div>
+              </form>
             </motion.div>
           </div>
         )}

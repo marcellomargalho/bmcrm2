@@ -50,15 +50,22 @@ serve(async (req) => {
       .limit(1)
       .maybeSingle()
 
-    // ─── RESEND_API_KEY somente do ambiente (nunca da tabela) ────────
+    // ─── RESEND_API_KEY e Z-API somente do ambiente (nunca da tabela) ─
     const apiKey = Deno.env.get('RESEND_API_KEY')
+    const zapiInstanceId = Deno.env.get('ZAPI_INSTANCE_ID')?.trim()
+    const zapiToken = Deno.env.get('ZAPI_TOKEN')?.trim()
+    const zapiClientToken = Deno.env.get('ZAPI_CLIENT_TOKEN')?.trim()
+    const zapiConfigured = Boolean(zapiInstanceId && zapiToken)
+
     const seniorEmail = settings?.senior_email || 'brendamargalho.adv@gmail.com'
     const teamEmails = settings?.team_emails || []
     const fromEmail = settings?.from_email || 'notificacao@brendamargalho.com'
     const fromName = settings?.from_name || 'Brenda Margalho Advocacia'
+    const whatsappEnabled = Boolean(settings?.whatsapp_enabled)
+    const globalWhatsappPhones: string[] = Array.isArray(settings?.whatsapp_phones) ? settings.whatsapp_phones : []
 
-    if (!apiKey) {
-      return new Response(JSON.stringify({ error: 'RESEND_API_KEY não configurada no ambiente.' }), {
+    if (!apiKey && !zapiConfigured) {
+      return new Response(JSON.stringify({ error: 'Nenhum canal configurado (RESEND_API_KEY ou Z-API).' }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         status: 500,
       })
@@ -113,6 +120,19 @@ serve(async (req) => {
         continue
       }
 
+      // Determine WhatsApp recipients for this hearing (custom phones or global if enabled)
+      const customPhones = hearing.notification_phones
+        ? String(hearing.notification_phones)
+            .split(',')
+            .map((p: string) => normalizePhoneBR(p))
+            .filter((p: string | null): p is string => Boolean(p))
+        : []
+      const hearingPhones = customPhones.length > 0
+        ? [...new Set(customPhones)]
+        : whatsappEnabled
+          ? [...new Set(globalWhatsappPhones.map(normalizePhoneBR).filter((p): p is string => Boolean(p)))]
+          : []
+
       // ── A. ALERTA DE 01 DIA ANTES ──────────────────────────────────────────
       if (hDate === tomorrowStr) {
         // PROTEÇÃO 1: verifica status da própria audiência (barreira primária)
@@ -126,45 +146,92 @@ serve(async (req) => {
         if (alreadyNotified1Day) {
           processedList.push({ id: hearingId, type: '1_day_before', status: 'skipped', reason: 'status já indica notificação enviada' })
         } else {
-          // PROTEÇÃO 2: verifica se já existe log de envio de 1 dia (barreira secundária)
-          const { data: logExists } = await supabase
-            .from('hearing_logs')
-            .select('id')
-            .eq('hearing_id', hearingId)
-            .eq('notification_type', '1_day_before')
-            .maybeSingle()
+          let anyChannelSuccess = false
 
-          if (!logExists) {
-            // Dispara e-mail
-            const sendResult = await sendEmail({
-              apiKey,
-              from: `${fromName} <${fromEmail}>`,
-              to: hearingRecipients,
-              hearing,
-              typeLabel: 'Lembrete de Audiência (Amanhã)',
-            })
+          // Canal 1: E-mail (Resend)
+          if (apiKey && hearingRecipients.length > 0) {
+            const { data: emailLogExists } = await supabase
+              .from('hearing_logs')
+              .select('id')
+              .eq('hearing_id', hearingId)
+              .eq('notification_type', '1_day_before')
+              .eq('channel', 'email')
+              .maybeSingle()
 
-            // Salva log
-            await supabase.from('hearing_logs').insert([{
-              hearing_id: hearingId,
-              notification_type: '1_day_before',
-              recipient: hearingRecipients.join(', '),
-              status: sendResult.success ? 'success' : 'error',
-              error_message: sendResult.error || null,
-            }])
+            if (!emailLogExists) {
+              const sendResult = await sendEmail({
+                apiKey,
+                from: `${fromName} <${fromEmail}>`,
+                to: hearingRecipients,
+                hearing,
+                typeLabel: 'Lembrete de Audiência (Amanhã)',
+              })
 
-            // Se sucesso, atualiza status da audiência
-            if (sendResult.success) {
-              await supabase
-                .from('hearings')
-                .update({ status: 'notificacao_1dia_enviada', updated_at: new Date().toISOString() })
-                .eq('id', hearingId)
-              processedList.push({ id: hearingId, type: '1_day_before', status: 'success' })
+              await supabase.from('hearing_logs').insert([{
+                hearing_id: hearingId,
+                notification_type: '1_day_before',
+                channel: 'email',
+                recipient: hearingRecipients.join(', '),
+                status: sendResult.success ? 'success' : 'error',
+                error_message: sendResult.error || null,
+              }])
+
+              if (sendResult.success) {
+                anyChannelSuccess = true
+                processedList.push({ id: hearingId, channel: 'email', type: '1_day_before', status: 'success' })
+              } else {
+                processedList.push({ id: hearingId, channel: 'email', type: '1_day_before', status: 'error', error: sendResult.error })
+              }
             } else {
-              processedList.push({ id: hearingId, type: '1_day_before', status: 'error', error: sendResult.error })
+              processedList.push({ id: hearingId, channel: 'email', type: '1_day_before', status: 'skipped', reason: 'log já existe' })
             }
-          } else {
-            processedList.push({ id: hearingId, type: '1_day_before', status: 'skipped', reason: 'log já existe' })
+          }
+
+          // Canal 2: WhatsApp (Z-API)
+          if (zapiConfigured && hearingPhones.length > 0) {
+            const { data: waLogExists } = await supabase
+              .from('hearing_logs')
+              .select('id')
+              .eq('hearing_id', hearingId)
+              .eq('notification_type', '1_day_before')
+              .eq('channel', 'whatsapp')
+              .maybeSingle()
+
+            if (!waLogExists) {
+              const waMessage = buildWhatsAppMessage(hearing, 'Lembrete de Audiência (Amanhã)')
+              const waResult = await sendWhatsAppBatch({
+                instanceId: zapiInstanceId!,
+                token: zapiToken!,
+                clientToken: zapiClientToken,
+                phones: hearingPhones,
+                message: waMessage,
+              })
+
+              await supabase.from('hearing_logs').insert([{
+                hearing_id: hearingId,
+                notification_type: '1_day_before',
+                channel: 'whatsapp',
+                recipient: hearingPhones.join(', '),
+                status: waResult.success ? 'success' : 'error',
+                error_message: waResult.error || null,
+              }])
+
+              if (waResult.success) {
+                anyChannelSuccess = true
+                processedList.push({ id: hearingId, channel: 'whatsapp', type: '1_day_before', status: 'success' })
+              } else {
+                processedList.push({ id: hearingId, channel: 'whatsapp', type: '1_day_before', status: 'error', error: waResult.error })
+              }
+            } else {
+              processedList.push({ id: hearingId, channel: 'whatsapp', type: '1_day_before', status: 'skipped', reason: 'log já existe' })
+            }
+          }
+
+          if (anyChannelSuccess) {
+            await supabase
+              .from('hearings')
+              .update({ status: 'notificacao_1dia_enviada', updated_at: new Date().toISOString() })
+              .eq('id', hearingId)
           }
         }
       }
@@ -185,52 +252,99 @@ serve(async (req) => {
           const [y, m, d] = hDate.split('-')
           const [hh, mm] = hTime.split(':')
           const hearingUtc = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d), Number(hh) + 3, Number(mm)))
-          
+
           const nowUtc = new Date()
           const diffMs = hearingUtc.getTime() - nowUtc.getTime()
           const diffMins = diffMs / 60000
 
           // Se a audiência começa nos próximos 15 minutos (margem de 0 a 15)
           if (diffMins >= 0 && diffMins <= 15) {
-            // PROTEÇÃO 2: verifica se já existe log de envio de 15 minutos (barreira secundária)
-            const { data: logExists } = await supabase
-              .from('hearing_logs')
-              .select('id')
-              .eq('hearing_id', hearingId)
-              .eq('notification_type', '15_minutes_before')
-              .maybeSingle()
+            let anyChannelSuccess = false
 
-            if (!logExists) {
-              // Dispara e-mail
-              const sendResult = await sendEmail({
-                apiKey,
-                from: `${fromName} <${fromEmail}>`,
-                to: hearingRecipients,
-                hearing,
-                typeLabel: 'Lembrete Urgente (Em 15 minutos)',
-              })
+            // Canal 1: E-mail (Resend)
+            if (apiKey && hearingRecipients.length > 0) {
+              const { data: emailLogExists } = await supabase
+                .from('hearing_logs')
+                .select('id')
+                .eq('hearing_id', hearingId)
+                .eq('notification_type', '15_minutes_before')
+                .eq('channel', 'email')
+                .maybeSingle()
 
-              // Salva log
-              await supabase.from('hearing_logs').insert([{
-                hearing_id: hearingId,
-                notification_type: '15_minutes_before',
-                recipient: hearingRecipients.join(', '),
-                status: sendResult.success ? 'success' : 'error',
-                error_message: sendResult.error || null,
-              }])
+              if (!emailLogExists) {
+                const sendResult = await sendEmail({
+                  apiKey,
+                  from: `${fromName} <${fromEmail}>`,
+                  to: hearingRecipients,
+                  hearing,
+                  typeLabel: 'Lembrete Urgente (Em 15 minutos)',
+                })
 
-              // Se sucesso, atualiza status da audiência
-              if (sendResult.success) {
-                await supabase
-                  .from('hearings')
-                  .update({ status: 'notificacao_15min_enviada', updated_at: new Date().toISOString() })
-                  .eq('id', hearingId)
-                processedList.push({ id: hearingId, type: '15_minutes_before', status: 'success' })
+                await supabase.from('hearing_logs').insert([{
+                  hearing_id: hearingId,
+                  notification_type: '15_minutes_before',
+                  channel: 'email',
+                  recipient: hearingRecipients.join(', '),
+                  status: sendResult.success ? 'success' : 'error',
+                  error_message: sendResult.error || null,
+                }])
+
+                if (sendResult.success) {
+                  anyChannelSuccess = true
+                  processedList.push({ id: hearingId, channel: 'email', type: '15_minutes_before', status: 'success' })
+                } else {
+                  processedList.push({ id: hearingId, channel: 'email', type: '15_minutes_before', status: 'error', error: sendResult.error })
+                }
               } else {
-                processedList.push({ id: hearingId, type: '15_minutes_before', status: 'error', error: sendResult.error })
+                processedList.push({ id: hearingId, channel: 'email', type: '15_minutes_before', status: 'skipped', reason: 'log já existe' })
               }
-            } else {
-              processedList.push({ id: hearingId, type: '15_minutes_before', status: 'skipped', reason: 'log já existe' })
+            }
+
+            // Canal 2: WhatsApp (Z-API)
+            if (zapiConfigured && hearingPhones.length > 0) {
+              const { data: waLogExists } = await supabase
+                .from('hearing_logs')
+                .select('id')
+                .eq('hearing_id', hearingId)
+                .eq('notification_type', '15_minutes_before')
+                .eq('channel', 'whatsapp')
+                .maybeSingle()
+
+              if (!waLogExists) {
+                const waMessage = buildWhatsAppMessage(hearing, 'Lembrete Urgente (Em 15 minutos)')
+                const waResult = await sendWhatsAppBatch({
+                  instanceId: zapiInstanceId!,
+                  token: zapiToken!,
+                  clientToken: zapiClientToken,
+                  phones: hearingPhones,
+                  message: waMessage,
+                })
+
+                await supabase.from('hearing_logs').insert([{
+                  hearing_id: hearingId,
+                  notification_type: '15_minutes_before',
+                  channel: 'whatsapp',
+                  recipient: hearingPhones.join(', '),
+                  status: waResult.success ? 'success' : 'error',
+                  error_message: waResult.error || null,
+                }])
+
+                if (waResult.success) {
+                  anyChannelSuccess = true
+                  processedList.push({ id: hearingId, channel: 'whatsapp', type: '15_minutes_before', status: 'success' })
+                } else {
+                  processedList.push({ id: hearingId, channel: 'whatsapp', type: '15_minutes_before', status: 'error', error: waResult.error })
+                }
+              } else {
+                processedList.push({ id: hearingId, channel: 'whatsapp', type: '15_minutes_before', status: 'skipped', reason: 'log já existe' })
+              }
+            }
+
+            if (anyChannelSuccess) {
+              await supabase
+                .from('hearings')
+                .update({ status: 'notificacao_15min_enviada', updated_at: new Date().toISOString() })
+                .eq('id', hearingId)
             }
           }
         }
@@ -355,4 +469,86 @@ function formatarDataBR(dateStr: string): string {
     return `${parts[2]}/${parts[1]}/${parts[0]}`
   }
   return dateStr
+}
+
+function normalizePhoneBR(raw: string): string | null {
+  const digits = raw.replace(/\D/g, '')
+  if (digits.length < 10) return null
+  if (digits.startsWith('55') && (digits.length === 12 || digits.length === 13)) {
+    return digits
+  }
+  if (digits.length === 10 || digits.length === 11) {
+    return `55${digits}`
+  }
+  return digits
+}
+
+function buildWhatsAppMessage(hearing: any, typeLabel: string): string {
+  const formattedDate = formatarDataBR(hearing.hearing_date)
+  const formattedTime = (hearing.hearing_time || '').slice(0, 5)
+  const typeLabelName = hearing.hearing_type === 'Outro'
+    ? hearing.custom_hearing_type || 'Outro'
+    : hearing.hearing_type
+  const link = safeMeetingLink(hearing.link)
+
+  const lines = [
+    `*${typeLabel}*`,
+    '',
+    `*Processo:* ${hearing.process_number}`,
+    `*Cliente:* ${hearing.client_name}`,
+    `*Tipo:* ${typeLabelName}`,
+    `*Data:* ${formattedDate} às ${formattedTime}`,
+  ]
+  if (hearing.comarca) lines.push(`*Comarca:* ${hearing.comarca}`)
+  if (hearing.subject) lines.push(`*Assunto:* ${hearing.subject}`)
+  if (link) lines.push(`*Sala Virtual:* ${link}`)
+  if (hearing.observations) lines.push(`*Obs.:* ${hearing.observations}`)
+  lines.push('', '_Brenda Margalho Advocacia_')
+  return lines.join('\n')
+}
+
+async function sendWhatsAppBatch({
+  instanceId,
+  token,
+  clientToken,
+  phones,
+  message,
+}: {
+  instanceId: string
+  token: string
+  clientToken?: string
+  phones: string[]
+  message: string
+}): Promise<{ success: boolean; error?: string }> {
+  const errors: string[] = []
+  let anyOk = false
+
+  for (const phone of phones) {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (clientToken) headers['Client-Token'] = clientToken
+
+      const res = await fetch(
+        `https://api.z-api.io/instances/${encodeURIComponent(instanceId)}/token/${encodeURIComponent(token)}/send-text`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ phone, message }),
+        }
+      )
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data?.error) {
+        errors.push(`${phone}: ${data?.message || data?.error || `HTTP ${res.status}`}`)
+      } else {
+        anyOk = true
+      }
+    } catch (err) {
+      errors.push(`${phone}: ${String(err)}`)
+    }
+  }
+
+  return {
+    success: anyOk,
+    error: errors.length > 0 ? errors.join(' | ') : undefined,
+  }
 }
