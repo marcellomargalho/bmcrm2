@@ -30,10 +30,15 @@ serve(async (req) => {
   }
 
   // ─── Validar CRON_SECRET ──────────────────────────────────────────
-  const providedSecret = req.headers.get('x-cron-secret')
-  const expectedSecret = Deno.env.get('CRON_SECRET')
+  const providedSecret = req.headers.get('x-cron-secret')?.trim()
+  const expectedSecret = Deno.env.get('CRON_SECRET')?.trim()
 
   if (!expectedSecret || providedSecret !== expectedSecret) {
+    console.error('check-hearings 401:', {
+      hasProvidedSecret: Boolean(providedSecret),
+      hasExpectedSecret: Boolean(expectedSecret),
+      hasAuthHeader: Boolean(req.headers.get('authorization')),
+    })
     return new Response('Unauthorized', { status: 401 })
   }
 
