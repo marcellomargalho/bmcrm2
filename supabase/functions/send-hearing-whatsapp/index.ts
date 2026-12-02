@@ -76,8 +76,10 @@ function cleanSecret(val?: string | null): string {
 
 function extractZapiInstanceId(raw?: string | null): string {
   const cleaned = cleanSecret(raw)
-  const match = cleaned.match(/\/instances\/([^/]+)/i)
-  return match ? match[1].trim() : cleaned
+  const omniMatch = cleaned.match(/\/channels\/([^/]+)/i)
+  if (omniMatch) return omniMatch[1].trim()
+  const legacyMatch = cleaned.match(/\/instances\/([^/]+)/i)
+  return legacyMatch ? legacyMatch[1].trim() : cleaned
 }
 
 function extractZapiToken(raw?: string | null): string {
@@ -107,30 +109,37 @@ async function sendZapiText({
   try {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      'Authorization': `Bearer ${token}`,
     }
     if (clientToken) {
       headers['Client-Token'] = clientToken
     }
 
-    const url = `https://api.z-api.io/instances/${encodeURIComponent(instanceId)}/token/${encodeURIComponent(token)}/send-text`
+    const url = `https://api.omni.z-api.io/v1/channels/${encodeURIComponent(instanceId)}/messages`
     const res = await fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ phone, message }),
+      body: JSON.stringify({
+        recipient: { identifier: phone },
+        content: {
+          type: 'TEXT',
+          body: { message },
+        },
+      }),
     })
 
     const data = await res.json().catch(() => ({}))
     if (!res.ok || data?.error) {
-      const baseErr = data?.message || data?.error || `HTTP ${res.status} ao chamar Z-API.`
+      const baseErr = data?.message || data?.error || `HTTP ${res.status} ao chamar Z-API Omni.`
       return {
         success: false,
-        error: `${baseErr} [Instância: ${maskSecret(instanceId)} | Token: ${maskSecret(token)}]`,
+        error: `${baseErr} [Canal: ${maskSecret(instanceId)} | Token: ${maskSecret(token)}]`,
       }
     }
 
     return {
       success: true,
-      messageId: data?.zapiMessageId || data?.messageId || undefined,
+      messageId: data?.messageId || data?.zapiMessageId || data?.id || undefined,
     }
   } catch (err) {
     return { success: false, error: String(err) }

@@ -55,7 +55,10 @@ serve(async (req) => {
     const cleanVal = (v?: string | null) => (v ? v.trim().replace(/^["']+|["']+$/g, '').trim() : '')
     const rawInstance = cleanVal(Deno.env.get('ZAPI_INSTANCE_ID'))
     const rawToken = cleanVal(Deno.env.get('ZAPI_TOKEN'))
-    const zapiInstanceId = rawInstance.match(/\/instances\/([^/]+)/i)?.[1]?.trim() || rawInstance
+    const zapiInstanceId =
+      rawInstance.match(/\/channels\/([^/]+)/i)?.[1]?.trim() ||
+      rawInstance.match(/\/instances\/([^/]+)/i)?.[1]?.trim() ||
+      rawInstance
     const zapiToken = rawToken.match(/\/token\/([^/]+)/i)?.[1]?.trim() || rawToken
     const zapiClientToken = cleanVal(Deno.env.get('ZAPI_CLIENT_TOKEN')) || undefined
     const zapiConfigured = Boolean(zapiInstanceId && zapiToken)
@@ -528,15 +531,24 @@ async function sendWhatsAppBatch({
 
   for (const phone of phones) {
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`,
+      }
       if (clientToken) headers['Client-Token'] = clientToken
 
       const res = await fetch(
-        `https://api.z-api.io/instances/${encodeURIComponent(instanceId)}/token/${encodeURIComponent(token)}/send-text`,
+        `https://api.omni.z-api.io/v1/channels/${encodeURIComponent(instanceId)}/messages`,
         {
           method: 'POST',
           headers,
-          body: JSON.stringify({ phone, message }),
+          body: JSON.stringify({
+            recipient: { identifier: phone },
+            content: {
+              type: 'TEXT',
+              body: { message },
+            },
+          }),
         }
       )
       const data = await res.json().catch(() => ({}))
