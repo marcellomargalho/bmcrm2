@@ -458,6 +458,7 @@ export function Dashboard() {
     const [loadingTimeline, setLoadingTimeline] = useState(false);
 
     const currentDaysUntil = fatalDate ? getDaysUntil(fatalDate) : null;
+    const currentIdealDaysUntil = idealDate ? getDaysUntil(idealDate) : null;
 
     async function fetchTimeline() {
       if (!proc?.id) return;
@@ -644,6 +645,51 @@ export function Dashboard() {
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-4">
+                {/* 1º: Meta Ideal */}
+                <div
+                  className={cn(
+                    'p-4 rounded-2xl border',
+                    editingDates
+                      ? 'bg-surface-container-highest border-secondary/20'
+                      : currentIdealDaysUntil !== null && currentIdealDaysUntil <= 0
+                      ? 'bg-error/10 border-error/35'
+                      : 'bg-surface-container-highest/50 border-outline-variant/5'
+                  )}
+                >
+                  <label className="text-[9px] uppercase tracking-widest text-error font-black flex items-center gap-1.5 mb-1.5">
+                    <CalendarClock className="w-3 h-3" /> Meta Ideal
+                  </label>
+                  {editingDates ? (
+                    <input
+                      type="date"
+                      value={idealDate}
+                      onChange={(e) => setIdealDate(e.target.value)}
+                      className="w-full bg-surface-container-low border border-outline-variant/20 rounded-xl px-3 py-2 text-sm text-on-surface font-bold focus:border-secondary/40 outline-none"
+                    />
+                  ) : (
+                    <>
+                      <p
+                        className={cn(
+                          'text-sm font-bold tabular-nums',
+                          idealDate ? 'text-error' : 'text-on-surface'
+                        )}
+                      >
+                        {idealDate ? new Date(idealDate + 'T00:00:00').toLocaleDateString('pt-BR') : '—'}
+                      </p>
+                      {currentIdealDaysUntil !== null && (
+                        <span className="text-[10px] font-bold text-error">
+                          {currentIdealDaysUntil < 0
+                            ? `${Math.abs(currentIdealDaysUntil)} dia(s) em atraso`
+                            : currentIdealDaysUntil === 0
+                            ? 'Vence hoje'
+                            : `Faltam ${currentIdealDaysUntil} dia(s)`}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* 2º: Prazo Fatal */}
                 <div
                   className={cn(
                     'p-4 rounded-2xl border',
@@ -695,30 +741,6 @@ export function Dashboard() {
                         </span>
                       )}
                     </>
-                  )}
-                </div>
-                <div
-                  className={cn(
-                    'p-4 rounded-2xl border',
-                    editingDates
-                      ? 'bg-surface-container-highest border-secondary/20'
-                      : 'bg-surface-container-highest/50 border-outline-variant/5'
-                  )}
-                >
-                  <label className="text-[9px] uppercase tracking-widest text-outline font-black flex items-center gap-1.5 mb-1.5">
-                    <CalendarClock className="w-3 h-3" /> Meta Ideal
-                  </label>
-                  {editingDates ? (
-                    <input
-                      type="date"
-                      value={idealDate}
-                      onChange={(e) => setIdealDate(e.target.value)}
-                      className="w-full bg-surface-container-low border border-outline-variant/20 rounded-xl px-3 py-2 text-sm text-on-surface font-bold focus:border-secondary/40 outline-none"
-                    />
-                  ) : (
-                    <p className="text-sm font-bold text-on-surface tabular-nums">
-                      {idealDate ? new Date(idealDate + 'T00:00:00').toLocaleDateString('pt-BR') : '—'}
-                    </p>
                   )}
                 </div>
               </div>
@@ -1318,6 +1340,7 @@ export function Dashboard() {
                   const idealDiff = t.ideal_date ? getDaysUntil(t.ideal_date) : null;
                   const isOverdue = diff !== null && diff < 0;
                   const isToday = diff === 0;
+                  const isIdealOverdue = idealDiff !== null && idealDiff < 0;
                   const isIdealToday = idealDiff === 0;
                   const clientName = t.client_name || t.processes?.clients?.name || 'Sem cliente';
 
@@ -1332,13 +1355,17 @@ export function Dashboard() {
                           {t.ideal_date && (
                             <span
                               className={cn(
-                                'tabular-nums',
-                                isIdealToday
-                                  ? 'px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold'
-                                  : 'text-on-surface-variant'
+                                'tabular-nums font-bold',
+                                isIdealToday || isIdealOverdue
+                                  ? 'px-1.5 py-0.5 rounded bg-error/15 border border-error/35 text-error'
+                                  : 'text-error'
                               )}
                             >
-                              {isIdealToday ? 'Ideal Hoje' : `· Ideal ${formatDateBR(t.ideal_date)}`}
+                              {isIdealToday
+                                ? `Ideal Hoje (${formatDateBR(t.ideal_date)})`
+                                : isIdealOverdue
+                                ? `Ideal ${Math.abs(idealDiff!)}d atraso`
+                                : `· Ideal ${formatDateBR(t.ideal_date)}`}
                             </span>
                           )}
                           {t.fatal_date && (
@@ -1346,7 +1373,7 @@ export function Dashboard() {
                               className={cn(
                                 'tabular-nums font-semibold',
                                 isOverdue
-                                  ? 'text-error'
+                                  ? 'px-1.5 py-0.5 rounded bg-error/15 border border-error/35 text-error font-bold'
                                   : isToday
                                   ? 'px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold'
                                   : 'text-outline'
@@ -1355,7 +1382,7 @@ export function Dashboard() {
                               {isToday
                                 ? `Fatal Hoje (${formatDateBR(t.fatal_date)})`
                                 : isOverdue
-                                ? `· Fatal ${Math.abs(diff!)}d atraso`
+                                ? `Fatal ${Math.abs(diff!)}d atraso`
                                 : `· Fatal ${formatDateBR(t.fatal_date)}`}
                             </span>
                           )}
@@ -1511,36 +1538,51 @@ export function Dashboard() {
                     const isFatalToday = !isCompleted && diff === 0;
                     const isFatalOverdue = !isCompleted && diff !== null && diff < 0;
                     const isIdealToday = !isCompleted && idealDiff === 0;
+                    const isIdealOverdue = !isCompleted && idealDiff !== null && idealDiff < 0;
                     const clientName = t.client_name || t.processes?.clients?.name || '—';
                     const procNum = t.process_number || t.processes?.number || '';
 
-                    let statusBadge = {
-                      text: isCompleted ? 'Concluída' : 'Sem prazo',
-                      cls: isCompleted
-                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25'
-                        : 'bg-surface-container-high text-outline border-outline-variant/15',
-                    };
-                    if (!isCompleted && diff !== null) {
-                      if (diff < 0) {
-                        statusBadge = {
-                          text: `Atrasado ${Math.abs(diff)}d`,
-                          cls: 'bg-error/15 text-error border-error/25',
-                        };
-                      } else if (diff === 0) {
-                        statusBadge = {
-                          text: 'Vence hoje',
-                          cls: 'bg-amber-500/15 text-amber-400 border-amber-500/25',
-                        };
-                      } else if (diff <= 3) {
-                        statusBadge = {
-                          text: `Em ${diff} dia(s)`,
-                          cls: 'bg-secondary/15 text-secondary border-secondary/25',
-                        };
-                      } else {
-                        statusBadge = {
-                          text: `Em dia (${diff}d)`,
-                          cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
-                        };
+                    const statusBadges: { text: string; cls: string }[] = [];
+                    if (isCompleted) {
+                      statusBadges.push({
+                        text: 'Concluída',
+                        cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
+                      });
+                    } else {
+                      if (idealDiff !== null && idealDiff <= 0) {
+                        statusBadges.push({
+                          text: idealDiff < 0 ? `Ideal ${Math.abs(idealDiff)}d atraso` : 'Ideal hoje',
+                          cls: 'bg-error/15 text-error border-error/35 font-bold',
+                        });
+                      }
+                      if (diff !== null) {
+                        if (diff < 0) {
+                          statusBadges.push({
+                            text: idealDiff !== null && idealDiff <= 0 ? `Fatal ${Math.abs(diff)}d atraso` : `Atrasado ${Math.abs(diff)}d`,
+                            cls: 'bg-error/15 text-error border-error/35 font-bold',
+                          });
+                        } else if (diff === 0) {
+                          statusBadges.push({
+                            text: idealDiff !== null && idealDiff <= 0 ? 'Fatal hoje' : 'Vence hoje',
+                            cls: 'bg-amber-500/15 text-amber-400 border-amber-500/25 font-bold',
+                          });
+                        } else if (diff <= 3) {
+                          statusBadges.push({
+                            text: `Fatal em ${diff}d`,
+                            cls: 'bg-secondary/15 text-secondary border-secondary/25',
+                          });
+                        } else if (statusBadges.length === 0) {
+                          statusBadges.push({
+                            text: `Em dia (${diff}d)`,
+                            cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
+                          });
+                        }
+                      }
+                      if (statusBadges.length === 0) {
+                        statusBadges.push({
+                          text: 'Sem prazo',
+                          cls: 'bg-surface-container-high text-outline border-outline-variant/15',
+                        });
                       }
                     }
 
@@ -1563,10 +1605,12 @@ export function Dashboard() {
                           </p>
                         </td>
                         <td className="py-3 px-3 whitespace-nowrap font-medium tabular-nums">
-                          {isIdealToday ? (
-                            <span className="inline-block px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold">
+                          {isIdealToday || isIdealOverdue ? (
+                            <span className="inline-block px-2 py-0.5 rounded-md bg-error/15 border border-error/35 text-error font-bold">
                               {formatDateBR(t.ideal_date)}
                             </span>
+                          ) : t.ideal_date && !isCompleted ? (
+                            <span className="text-error font-semibold">{formatDateBR(t.ideal_date)}</span>
                           ) : (
                             <span className="text-on-surface-variant">{formatDateBR(t.ideal_date)}</span>
                           )}
@@ -1583,9 +1627,13 @@ export function Dashboard() {
                           )}
                         </td>
                         <td className="py-3 px-3 whitespace-nowrap">
-                          <span className={cn('px-2.5 py-0.5 rounded-md text-[11px] font-semibold border', statusBadge.cls)}>
-                            {statusBadge.text}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {statusBadges.map((b, idx) => (
+                              <span key={idx} className={cn('px-2.5 py-0.5 rounded-md text-[11px] font-semibold border', b.cls)}>
+                                {b.text}
+                              </span>
+                            ))}
+                          </div>
                         </td>
                         <td className="py-3 px-3 text-on-surface-variant max-w-[160px] truncate">
                           {t.responsible || '—'}
