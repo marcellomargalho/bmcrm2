@@ -487,13 +487,7 @@ export function Dashboard() {
       }
     }, [task.id]);
 
-    async function handleRegistrarAcompanhamento() {
-      if (!acompanhamentoRelato.trim()) {
-        alert('Preencha o relato do acompanhamento.');
-        return;
-      }
-      setSavingAcompanhamento(true);
-
+    async function resolveCurrentUserInfo() {
       const userId = authUser?.id || (await supabase.auth.getSession()).data.session?.user?.id;
       let registradoPor = userData?.name || authUser?.name || null;
       if (!registradoPor && userId) {
@@ -504,6 +498,17 @@ export function Dashboard() {
           .single();
         registradoPor = profileData?.name || 'Sistema';
       }
+      return { userId, registradoPor: registradoPor || 'Sistema' };
+    }
+
+    async function handleRegistrarAcompanhamento() {
+      if (!acompanhamentoRelato.trim()) {
+        alert('Preencha o relato do acompanhamento.');
+        return;
+      }
+      setSavingAcompanhamento(true);
+
+      const { userId, registradoPor } = await resolveCurrentUserInfo();
 
       if (proc?.id) {
         await supabase.from('process_movements').insert([
@@ -512,7 +517,7 @@ export function Dashboard() {
             type: 'Andamento',
             description: `[ACOMPANHAMENTO]: ${acompanhamentoRelato}`,
             date: new Date().toISOString(),
-            responsible: registradoPor || 'Sistema',
+            responsible: registradoPor,
             user_id: userId,
           },
         ]);
@@ -525,26 +530,65 @@ export function Dashboard() {
 
     async function handleSaveDates() {
       setSavingDates(true);
+      const prevFatal = task.fatal_date || '';
+      const prevIdeal = task.ideal_date || '';
+      const nextFatal = fatalDate || '';
+      const nextIdeal = idealDate || '';
+
       const { error } = await supabase
         .from('tasks')
         .update({
-          fatal_date: fatalDate || null,
-          ideal_date: idealDate || null,
+          fatal_date: nextFatal || null,
+          ideal_date: nextIdeal || null,
           updated_at: new Date().toISOString(),
         })
         .eq('id', task.id);
 
       if (!error) {
         const nextTasks = allTasks.map((t) =>
-          t.id === task.id ? { ...t, fatal_date: fatalDate || null, ideal_date: idealDate || null } : t
+          t.id === task.id ? { ...t, fatal_date: nextFatal || null, ideal_date: nextIdeal || null } : t
         );
         setAllTasks(nextTasks);
-        setSelectedTaskDetail({ ...task, fatal_date: fatalDate || null, ideal_date: idealDate || null });
+        setSelectedTaskDetail({ ...task, fatal_date: nextFatal || null, ideal_date: nextIdeal || null });
         setCached<DashboardCache>(CACHE_KEY, {
           allTasks: nextTasks,
           hearingsToday,
           allProfiles,
         });
+
+        // Reporta alteração de prazos nos comentários/linha do tempo em tarefas de acompanhamento
+        const targetProcessId = proc?.id || task.process_id;
+        if (
+          task.task_type === 'Acompanhamento de Processo' &&
+          targetProcessId &&
+          (prevIdeal !== nextIdeal || prevFatal !== nextFatal)
+        ) {
+          const changes: string[] = [];
+          if (prevIdeal !== nextIdeal) {
+            const fromStr = prevIdeal ? formatDateBR(prevIdeal) : 'sem data';
+            const toStr = nextIdeal ? formatDateBR(nextIdeal) : 'sem data';
+            changes.push(`Meta Ideal alterada de ${fromStr} para ${toStr}`);
+          }
+          if (prevFatal !== nextFatal) {
+            const fromStr = prevFatal ? formatDateBR(prevFatal) : 'sem data';
+            const toStr = nextFatal ? formatDateBR(nextFatal) : 'sem data';
+            changes.push(`Prazo Fatal alterado de ${fromStr} para ${toStr}`);
+          }
+
+          const { userId, registradoPor } = await resolveCurrentUserInfo();
+          await supabase.from('process_movements').insert([
+            {
+              process_id: targetProcessId,
+              type: 'Andamento',
+              description: `[ACOMPANHAMENTO]: [Alteração de Prazo] ${changes.join(' | ')}`,
+              date: new Date().toISOString(),
+              responsible: registradoPor,
+              user_id: userId,
+            },
+          ]);
+          await fetchTimeline();
+        }
+
         setDateSaved(true);
         setEditingDates(false);
         setTimeout(() => setDateSaved(false), 2000);

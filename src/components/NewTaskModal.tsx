@@ -219,6 +219,11 @@ export function NewTaskModal({ isOpen, onClose, onSuccess, lockedProcessId, edit
 
       let task;
       if (editingTask) {
+        const prevIdeal = editingTask.ideal_date ? editingTask.ideal_date.split('T')[0] : '';
+        const prevFatal = editingTask.fatal_date ? editingTask.fatal_date.split('T')[0] : '';
+        const nextIdeal = idealDate || '';
+        const nextFatal = fatalDate || '';
+
         payload.updated_at = new Date().toISOString();
         const { data, error: updateError } = await supabase
           .from('tasks')
@@ -227,6 +232,33 @@ export function NewTaskModal({ isOpen, onClose, onSuccess, lockedProcessId, edit
           .select();
         if (updateError) throw updateError;
         task = (data && data.length > 0) ? data[0] : { ...editingTask, ...payload };
+
+        const isAcompanhamento = (task.task_type || editingTask.task_type) === 'Acompanhamento de Processo';
+        if (isAcompanhamento && resolvedProcessId && (prevIdeal !== nextIdeal || prevFatal !== nextFatal)) {
+          const fmtBR = (d: string) => {
+            if (!d) return 'sem data';
+            const [y, m, day] = d.slice(0, 10).split('-');
+            return `${day}/${m}/${y}`;
+          };
+          const changes: string[] = [];
+          if (prevIdeal !== nextIdeal) changes.push(`Meta Ideal alterada de ${fmtBR(prevIdeal)} para ${fmtBR(nextIdeal)}`);
+          if (prevFatal !== nextFatal) changes.push(`Prazo Fatal alterado de ${fmtBR(prevFatal)} para ${fmtBR(nextFatal)}`);
+
+          const { data: prof } = await supabase
+            .from('profiles')
+            .select('name')
+            .eq('id', user.id)
+            .maybeSingle();
+
+          await supabase.from('process_movements').insert([{
+            process_id: resolvedProcessId,
+            type: 'Andamento',
+            description: `[ACOMPANHAMENTO]: [Alteração de Prazo] ${changes.join(' | ')}`,
+            date: new Date().toISOString(),
+            responsible: prof?.name || 'Sistema',
+            user_id: user.id,
+          }]);
+        }
       } else {
         payload.user_id = user.id;
         const { data, error: insertError } = await supabase
