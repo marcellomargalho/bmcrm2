@@ -62,8 +62,57 @@ CREATE POLICY "Usuários autenticados podem ver perfis"
     OR is_approved = true
   );
 
--- 5. POLÍTICA DE ATUALIZAÇÃO (UPDATE) - Usuário comum:
---    Cada usuário só pode editar o próprio perfil
+-- 5. TRIGGER DE PROTEÇÃO: impede que usuários comuns alterem is_approved, role ou email
+CREATE OR REPLACE FUNCTION public.protect_profile_privileged_fields()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  jwt_role text := current_setting('request.jwt.claim.role', true);
+BEGIN
+  IF jwt_role IS NULL OR jwt_role = 'service_role' THEN
+    RETURN NEW;
+  END IF;
+
+  IF public.is_approved_admin() THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    NEW.is_approved := false;
+    IF NEW.role IS NULL OR NEW.role IN ('Administrador', 'Advogado com Controladoria') THEN
+      NEW.role := 'Advogado';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.is_approved IS DISTINCT FROM OLD.is_approved THEN
+      RAISE EXCEPTION 'Permissão negada: apenas administradores aprovados podem alterar is_approved.';
+    END IF;
+    IF NEW.role IS DISTINCT FROM OLD.role THEN
+      RAISE EXCEPTION 'Permissão negada: apenas administradores aprovados podem alterar a função (role).';
+    END IF;
+    IF NEW.email IS DISTINCT FROM OLD.email THEN
+      RAISE EXCEPTION 'Permissão negada: apenas administradores aprovados podem alterar o e-mail.';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_protect_profile_privileged_fields ON public.profiles;
+CREATE TRIGGER trg_protect_profile_privileged_fields
+  BEFORE INSERT OR UPDATE ON public.profiles
+  FOR EACH ROW
+  EXECUTE FUNCTION public.protect_profile_privileged_fields();
+
+-- 6. POLÍTICA DE ATUALIZAÇÃO (UPDATE) - Usuário comum:
+--    Cada usuário só pode editar o próprio perfil (campos privilegiados protegidos pelo trigger acima)
 CREATE POLICY "Usuários podem atualizar seus próprios perfis"
   ON public.profiles
   FOR UPDATE
@@ -71,7 +120,7 @@ CREATE POLICY "Usuários podem atualizar seus próprios perfis"
   USING (id = auth.uid())
   WITH CHECK (id = auth.uid());
 
--- 6. POLÍTICA DE ATUALIZAÇÃO (UPDATE) - Administrador:
+-- 7. POLÍTICA DE ATUALIZAÇÃO (UPDATE) - Administrador:
 --    Usa a função SECURITY DEFINER is_approved_admin() (bypassa RLS, sem recursão)
 CREATE POLICY "Administradores podem atualizar qualquer perfil"
   ON public.profiles
@@ -80,10 +129,14 @@ CREATE POLICY "Administradores podem atualizar qualquer perfil"
   USING (public.is_approved_admin())
   WITH CHECK (public.is_approved_admin());
 
--- 7. POLÍTICA DE INSERÇÃO (INSERT):
---    Permite criação do próprio perfil ao registrar conta
+-- 8. POLÍTICA DE INSERÇÃO (INSERT):
+--    Permite criação do próprio perfil apenas como pendente e sem cargo administrativo
 CREATE POLICY "Usuários podem inserir seus próprios perfis"
   ON public.profiles
   FOR INSERT
   TO authenticated
-  WITH CHECK (id = auth.uid());
+  WITH CHECK (
+    id = auth.uid()
+    AND is_approved = false
+    AND (role IS NULL OR role NOT IN ('Administrador', 'Advogado com Controladoria'))
+  );
