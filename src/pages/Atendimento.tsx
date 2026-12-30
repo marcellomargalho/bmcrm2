@@ -14,19 +14,25 @@ import {
   Filter,
   MoreVertical,
   RefreshCw,
-  AlertCircle
+  AlertCircle,
+  UserPlus,
+  UserCheck
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { ConverterClienteModal } from '@/components/ConverterClienteModal';
 
 // Helper for formatting dates
 function formatDate(dateStr: string) {
   if (!dateStr) return 'Não definida';
-  return new Date(dateStr).toLocaleDateString('pt-BR');
+  return new Date(dateStr.length === 10 ? `${dateStr}T12:00:00` : dateStr).toLocaleDateString('pt-BR');
 }
 
 // Helper for status colors
 const statusConfig: Record<string, { label: string, color: string, icon: any }> = {
   'novo': { label: 'Novo', color: 'bg-blue-500/15 text-blue-400 border-blue-500/20', icon: AlertCircle },
+  'pendente': { label: 'Novo', color: 'bg-blue-500/15 text-blue-400 border-blue-500/20', icon: AlertCircle },
+  'confirmado': { label: 'Agendado', color: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/20', icon: Calendar },
+  'recusado': { label: 'Recusado', color: 'bg-error/15 text-error border-error/20', icon: XCircle },
   'em_atendimento': { label: 'Em Atendimento', color: 'bg-amber-500/15 text-amber-400 border-amber-500/20', icon: MessageSquare },
   'agendado': { label: 'Agendado', color: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/20', icon: Calendar },
   'concluido': { label: 'Concluído', color: 'bg-purple-500/15 text-purple-400 border-purple-500/20', icon: CheckCircle2 },
@@ -34,14 +40,38 @@ const statusConfig: Record<string, { label: string, color: string, icon: any }> 
   'interno': { label: 'Interno', color: 'bg-surface-container text-outline border-outline-variant/20', icon: User },
 };
 
+// O site grava 'pendente' e a Agenda grava 'confirmado': aqui contam como Novo e Agendado
+const grupoStatus = (status?: string) =>
+  !status || status === 'pendente' ? 'novo' : status === 'confirmado' ? 'agendado' : status;
+const encerrado = (status?: string) => ['concluido', 'cancelado', 'recusado'].includes(status || '');
+
+const AREAS = [
+  { valor: 'todas', nome: 'Todas as áreas' },
+  { valor: 'Direito Criminal', nome: 'Criminal' },
+  { valor: 'Direito Previdenciário', nome: 'Previdenciário' },
+  { valor: 'Direito Bancário', nome: 'Bancário' },
+  { valor: 'Direito Civil', nome: 'Civil' },
+  { valor: 'Outro', nome: 'Outro' },
+];
+
+const urgenciaConfig: Record<string, { label: string; color: string; ordem: number }> = {
+  alta: { label: 'Urgência alta', color: 'bg-error text-surface border-error', ordem: 0 },
+  media: { label: 'Urgência média', color: 'bg-amber-500/15 text-amber-300 border-amber-500/40', ordem: 1 },
+};
+const ordemUrgencia = (a: any) => encerrado(a.status) ? 9 : urgenciaConfig[a.urgencia]?.ordem ?? 2;
+
 export function Atendimento() {
   const [appointments, setAppointments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('todos');
+  const [areaFilter, setAreaFilter] = useState<string>('todas');
+  const [converting, setConverting] = useState<any | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const fetchAppointments = async () => {
     setLoading(true);
+    setErrorMsg('');
     try {
       const { data, error } = await supabase
         .from('appointments')
@@ -52,6 +82,7 @@ export function Atendimento() {
       setAppointments(data || []);
     } catch (err) {
       console.error('Error fetching appointments:', err);
+      setErrorMsg('Não foi possível carregar os atendimentos. Clique em Atualizar para tentar de novo.');
     } finally {
       setLoading(false);
     }
@@ -88,6 +119,7 @@ export function Atendimento() {
       setAppointments(prev => prev.map(a => a.id === id ? { ...a, status: newStatus } : a));
     } catch (err) {
       console.error('Error updating status:', err);
+      setErrorMsg('A situação não foi alterada. Tente novamente.');
     }
   };
 
@@ -97,10 +129,11 @@ export function Atendimento() {
       (a.visitor_email?.toLowerCase().includes(searchTerm.toLowerCase())) ||
       (a.area_interesse?.toLowerCase().includes(searchTerm.toLowerCase()));
     
-    const matchesFilter = statusFilter === 'todos' || a.status === statusFilter;
+    const matchesFilter = statusFilter === 'todos' || grupoStatus(a.status) === statusFilter;
+    const matchesArea = areaFilter === 'todas' || a.area_interesse === areaFilter;
     
-    return matchesSearch && matchesFilter;
-  });
+    return matchesSearch && matchesFilter && matchesArea;
+  }).sort((a, b) => ordemUrgencia(a) - ordemUrgencia(b) || String(b.created_at).localeCompare(String(a.created_at)));
 
   const openWhatsApp = (phone: string, name: string) => {
     const cleanPhone = phone.replace(/\D/g, '');
@@ -144,7 +177,7 @@ export function Atendimento() {
           />
         </div>
         
-        <div className="flex items-center gap-2 bg-surface-container-low p-1.5 rounded-2xl border border-outline-variant/10">
+        <div className="flex flex-wrap items-center gap-2 bg-surface-container-low p-1.5 rounded-2xl border border-outline-variant/10">
           {['todos', 'novo', 'em_atendimento', 'agendado', 'concluido'].map((f) => (
             <button
               key={f}
@@ -161,6 +194,41 @@ export function Atendimento() {
           ))}
         </div>
       </div>
+
+      {/* Filtro por área */}
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrar por área">
+        {AREAS.map(a => {
+          const total = appointments.filter(x => !encerrado(x.status) && (a.valor === 'todas' || x.area_interesse === a.valor)).length;
+          return (
+            <button
+              key={a.valor}
+              onClick={() => setAreaFilter(a.valor)}
+              aria-pressed={areaFilter === a.valor}
+              className={cn(
+                "px-4 py-2 rounded-xl text-sm font-semibold border transition-all",
+                areaFilter === a.valor
+                  ? "bg-secondary text-surface border-secondary"
+                  : "text-on-surface-variant border-outline-variant/40 hover:bg-surface-container-high"
+              )}
+            >
+              {a.nome} ({total})
+            </button>
+          );
+        })}
+      </div>
+
+      {errorMsg && <p role="alert" className="p-4 rounded-xl border border-error/40 bg-error/10 text-sm text-on-surface">{errorMsg}</p>}
+
+      {converting && (
+        <ConverterClienteModal
+          lead={converting}
+          onClose={() => setConverting(null)}
+          onConvertido={(leadId, clientId) => {
+            setAppointments(prev => prev.map(a => a.id === leadId ? { ...a, client_id: clientId } : a));
+            setConverting(null);
+          }}
+        />
+      )}
 
       {/* Grid of Leads */}
       {loading ? (
@@ -226,10 +294,28 @@ export function Atendimento() {
                     <Clock className="w-4 h-4 text-secondary/60" />
                     <span className="font-medium">Recebido em: {new Date(lead.created_at).toLocaleString('pt-BR')}</span>
                   </div>
+                  {urgenciaConfig[lead.urgencia] && !encerrado(lead.status) && (
+                    <p className={cn("mt-4 px-3 py-2 rounded-xl border text-sm font-semibold", urgenciaConfig[lead.urgencia].color)}>
+                      {urgenciaConfig[lead.urgencia].label}{lead.urgencia_motivo ? `: ${lead.urgencia_motivo}` : ''}
+                    </p>
+                  )}
                   {lead.area_interesse && (
                     <div className="mt-4 p-3 bg-surface-container rounded-xl border border-outline-variant/10">
                       <p className="text-[10px] text-outline font-bold uppercase tracking-widest mb-1">Área de Interesse</p>
                       <p className="text-sm text-on-surface font-medium">{lead.area_interesse}</p>
+                    </div>
+                  )}
+                  {Array.isArray(lead.triagem) && lead.triagem.length > 0 && (
+                    <div className="mt-4 p-3 bg-surface-container rounded-xl border border-outline-variant/10">
+                      <p className="text-[10px] text-outline font-bold uppercase tracking-widest mb-2">Respostas da triagem</p>
+                      <dl className="space-y-2">
+                        {lead.triagem.map((t: any) => (
+                          <div key={t.id}>
+                            <dt className="text-xs text-on-surface-variant">{t.pergunta}</dt>
+                            <dd className="text-sm text-on-surface font-medium break-words">{t.resposta}</dd>
+                          </div>
+                        ))}
+                      </dl>
                     </div>
                   )}
                   {lead.preferred_date && (
@@ -248,6 +334,18 @@ export function Atendimento() {
                     </div>
                   )}
                 </div>
+
+                {lead.client_id ? (
+                  <p className="mb-3 py-3 flex items-center justify-center gap-2 text-sm font-semibold text-emerald-300"><UserCheck className="w-4 h-4" /> Vinculado a um cliente</p>
+                ) : (
+                  <button
+                    onClick={() => setConverting(lead)}
+                    className="w-full mb-3 py-3 rounded-xl border border-secondary/50 text-secondary font-headline font-bold text-sm flex items-center justify-center gap-2 hover:bg-secondary/10 transition-all"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    Transformar em cliente
+                  </button>
+                )}
 
                 <div className="flex items-center gap-3">
                   <button 

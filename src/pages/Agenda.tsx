@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, ChevronRight, Plus, Calendar as CalendarIcon, Clock, Users, X, AlertTriangle, Gavel, MessageCircle, Video, Check, PhoneCall, Inbox, Target, FileText } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus, Calendar as CalendarIcon, Clock, Users, X, AlertTriangle, Gavel, MessageCircle, Video, Check, PhoneCall, Inbox, Target, FileText,
+  Info,
+  ExternalLink
+} from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { format, startOfMonth, endOfMonth, startOfWeek, endOfWeek, eachDayOfInterval, isSameMonth, isSameDay, addMonths, subMonths, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';

@@ -41,7 +41,7 @@ const navItems = [
   { icon: FileText, label: 'Documentos', path: '/documentos' },
   // adminOnly: visível apenas para Advogado com Controladoria e Administrador
   { icon: CircleDollarSign, label: 'Financeiro', path: '/financeiro', adminOnly: true },
-  { icon: MessageSquare, label: 'Atendimento', path: '/atendimento', adminOnly: true },
+  { icon: MessageSquare, label: 'Atendimento', path: '/atendimento', advogadoPlus: true },
   { icon: BarChart2, label: 'Analytics', path: '/analytics', adminOnly: true },
   { icon: Globe, label: 'Blog (Site)', path: '/blog', adminOnly: true },
   { icon: Settings, label: 'Configurações', path: '/configuracoes' },

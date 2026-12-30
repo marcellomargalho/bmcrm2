@@ -70,8 +70,21 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-  jwt_role text := current_setting('request.jwt.claim.role', true);
+  -- O PostgREST atual envia as claims em JSON (request.jwt.claims); o formato antigo fica como reserva
+  jwt_role text := COALESCE(
+    NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role',
+    NULLIF(current_setting('request.jwt.claim.role', true), '')
+  );
 BEGIN
+  -- Cadastro novo (Supabase Auth): a função escolhida vem do próprio usuário, então nasce sem aprovação
+  IF TG_OP = 'INSERT' AND session_user = 'supabase_auth_admin' THEN
+    NEW.is_approved := false;
+    IF NEW.role IS NULL OR NEW.role IN ('Administrador', 'Advogado com Controladoria') THEN
+      NEW.role := 'Advogado';
+    END IF;
+    RETURN NEW;
+  END IF;
+
   IF jwt_role IS NULL OR jwt_role = 'service_role' THEN
     RETURN NEW;
   END IF;
