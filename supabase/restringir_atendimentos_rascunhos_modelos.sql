@@ -24,5 +24,5 @@ CREATE POLICY "Contas aprovadas leem modelos" ON storage.objects
   USING (bucket_id = 'document_templates' AND (SELECT public.is_approved_user()));
 COMMIT;
 
--- 4. SÓ DEPOIS de publicar o CRM com links temporários (DocumentManagement.tsx):
--- UPDATE storage.buckets SET public = false WHERE id = 'document_templates';
+-- 4. Exige o CRM com links temporários já publicado (DocumentManagement.tsx)
+UPDATE storage.buckets SET public = false WHERE id = 'document_templates';

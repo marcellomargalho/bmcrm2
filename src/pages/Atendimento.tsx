@@ -66,6 +66,7 @@ export function Atendimento() {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('todos');
   const [areaFilter, setAreaFilter] = useState<string>('todas');
+  const [menuAberto, setMenuAberto] = useState<string | null>(null);
   const [converting, setConverting] = useState<any | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -108,7 +109,23 @@ export function Atendimento() {
     };
   }, []);
 
+  // Fecha o menu de status ao clicar fora ou apertar Esc
+  useEffect(() => {
+    if (!menuAberto) return;
+    const clique = (e: MouseEvent) => {
+      if (!(e.target as Element).closest('[data-menu-status]')) setMenuAberto(null);
+    };
+    const tecla = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuAberto(null); };
+    document.addEventListener('mousedown', clique);
+    document.addEventListener('keydown', tecla);
+    return () => {
+      document.removeEventListener('mousedown', clique);
+      document.removeEventListener('keydown', tecla);
+    };
+  }, [menuAberto]);
+
   const updateStatus = async (id: string, newStatus: string) => {
+    setMenuAberto(null);
     try {
       const { error } = await supabase
         .from('appointments')
@@ -357,11 +374,16 @@ export function Atendimento() {
                     Contatar via WhatsApp
                   </button>
                   
-                  <div className="relative group/actions">
-                    <button className="p-3 bg-surface-container-high rounded-xl text-on-surface hover:bg-surface-container-highest transition-all">
+                  <div className="relative" data-menu-status>
+                    <button
+                      type="button"
+                      aria-label="Mudar status"
+                      aria-expanded={menuAberto === lead.id}
+                      onClick={() => setMenuAberto(m => m === lead.id ? null : lead.id)}
+                      className="p-3 bg-surface-container-high rounded-xl text-on-surface hover:bg-surface-container-highest transition-all">
                       <MoreVertical className="w-5 h-5" />
                     </button>
-                    <div className="absolute right-0 bottom-full mb-2 w-48 bg-surface-container rounded-xl shadow-2xl border border-outline-variant/20 hidden group-hover/actions:block overflow-hidden z-20">
+                    <div className={cn("absolute right-0 bottom-full mb-2 w-48 bg-surface-container rounded-xl shadow-2xl border border-outline-variant/20 overflow-hidden z-20", menuAberto !== lead.id && "hidden")}>
                       <p className="px-4 py-2 text-[10px] text-outline font-bold uppercase tracking-widest bg-surface-container-low border-b border-outline-variant/10">Mudar Status</p>
                       <button onClick={() => updateStatus(lead.id, 'em_atendimento')} className="w-full text-left px-4 py-2.5 text-xs hover:bg-surface-container-high text-on-surface transition-colors">Em Atendimento</button>
                       <button onClick={() => updateStatus(lead.id, 'agendado')} className="w-full text-left px-4 py-2.5 text-xs hover:bg-surface-container-high text-on-surface transition-colors">Confirmar Agendamento</button>
