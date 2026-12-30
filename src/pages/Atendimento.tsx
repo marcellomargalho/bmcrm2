@@ -16,10 +16,15 @@ import {
   RefreshCw,
   AlertCircle,
   UserPlus,
-  UserCheck
+  UserCheck,
+  Columns3,
+  List,
+  X,
+  FileText
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { ConverterClienteModal } from '@/components/ConverterClienteModal';
+import { KanbanAtendimentos, type ColunaId } from '@/components/KanbanAtendimentos';
 
 // Helper for formatting dates
 function formatDate(dateStr: string) {
@@ -34,6 +39,7 @@ const statusConfig: Record<string, { label: string, color: string, icon: any }> 
   'confirmado': { label: 'Agendado', color: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/20', icon: Calendar },
   'recusado': { label: 'Recusado', color: 'bg-error/15 text-error border-error/20', icon: XCircle },
   'em_atendimento': { label: 'Em Atendimento', color: 'bg-amber-500/15 text-amber-400 border-amber-500/20', icon: MessageSquare },
+  'aguardando_documentos': { label: 'Aguardando documentos', color: 'bg-orange-500/15 text-orange-400 border-orange-500/20', icon: FileText },
   'agendado': { label: 'Agendado', color: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/20', icon: Calendar },
   'concluido': { label: 'Concluído', color: 'bg-purple-500/15 text-purple-400 border-purple-500/20', icon: CheckCircle2 },
   'cancelado': { label: 'Cancelado', color: 'bg-error/15 text-error border-error/20', icon: XCircle },
@@ -69,6 +75,15 @@ export function Atendimento() {
   const [menuAberto, setMenuAberto] = useState<string | null>(null);
   const [converting, setConverting] = useState<any | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [abertoId, setAbertoId] = useState<string | null>(null);
+  const [visao, setVisao] = useState<'kanban' | 'lista'>(() => {
+    try { return localStorage.getItem('atendimento_visao') === 'lista' ? 'lista' : 'kanban'; } catch { return 'kanban'; }
+  });
+  const trocarVisao = (v: 'kanban' | 'lista') => {
+    setVisao(v);
+    setStatusFilter('todos');
+    try { localStorage.setItem('atendimento_visao', v); } catch { /* preferência opcional */ }
+  };
 
   const fetchAppointments = async () => {
     setLoading(true);
@@ -99,8 +114,14 @@ export function Atendimento() {
         { event: 'INSERT', schema: 'public', table: 'appointments' },
         (payload) => {
           // Prepend the new appointment to the local state so the grid updates instantly
-          setAppointments(prev => [payload.new, ...prev]);
+          setAppointments(prev => prev.some(a => a.id === payload.new.id) ? prev : [payload.new, ...prev]);
         }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'appointments' },
+        // Reflete na hora o que outra pessoa da equipe mover
+        (payload) => setAppointments(prev => prev.map(a => a.id === payload.new.id ? { ...a, ...payload.new } : a))
       )
       .subscribe();
 
@@ -126,19 +147,38 @@ export function Atendimento() {
 
   const updateStatus = async (id: string, newStatus: string) => {
     setMenuAberto(null);
+    setErrorMsg('');
+    const anterior = appointments.find(a => a.id === id)?.status;
+    setAppointments(prev => prev.map(a => a.id === id ? { ...a, status: newStatus } : a));
     try {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from('appointments')
         .update({ status: newStatus })
-        .eq('id', id);
+        .eq('id', id)
+        .select('id');
 
       if (error) throw error;
-      setAppointments(prev => prev.map(a => a.id === id ? { ...a, status: newStatus } : a));
+      if (!data?.length) throw new Error('Sem permissão para alterar');
     } catch (err) {
+      // Desfaz só se ninguém mudou o atendimento nesse meio-tempo
+      setAppointments(prev => prev.map(a => a.id === id && a.status === newStatus ? { ...a, status: anterior } : a));
       console.error('Error updating status:', err);
       setErrorMsg('A situação não foi alterada. Tente novamente.');
     }
   };
+
+  // Pedidos do site usam 'pendente' e 'confirmado' para continuarem aparecendo na Agenda
+  const moverPara = (lead: any, coluna: ColunaId) => {
+    const doSite = lead.source === 'site';
+    updateStatus(lead.id, doSite && coluna === 'novo' ? 'pendente' : doSite && coluna === 'agendado' ? 'confirmado' : coluna);
+  };
+
+  useEffect(() => {
+    if (!abertoId) return;
+    const tecla = (e: KeyboardEvent) => { if (e.key === 'Escape' && !menuAberto && !converting) setAbertoId(null); };
+    document.addEventListener('keydown', tecla);
+    return () => document.removeEventListener('keydown', tecla);
+  }, [abertoId, menuAberto, converting]);
 
   const filteredAppointments = appointments.filter(a => {
     const matchesSearch = 
@@ -158,114 +198,7 @@ export function Atendimento() {
     window.open(`https://wa.me/${cleanPhone.startsWith('55') ? cleanPhone : '55' + cleanPhone}?text=${message}`, '_blank');
   };
 
-  return (
-    <div className="space-y-8">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-surface-container-low p-6 rounded-2xl border border-outline-variant/10 shadow-sm">
-        <div>
-          <div className="flex items-center gap-3 mb-1">
-            <MessageSquare className="w-6 h-6 text-secondary" />
-            <h1 className="text-2xl font-headline font-bold text-on-surface">Gestão de Atendimento</h1>
-          </div>
-          <p className="text-on-surface-variant text-sm">
-            Gerencie contatos e agendamentos vindos do seu site e blog.
-          </p>
-        </div>
-
-        <button 
-          onClick={fetchAppointments}
-          className="flex items-center gap-2 px-4 py-2 bg-surface-container-high rounded-xl text-xs font-bold text-secondary hover:bg-surface-container-highest transition-all"
-        >
-          <RefreshCw className={cn("w-3.5 h-3.5", loading && "animate-spin")} />
-          Atualizar
-        </button>
-      </div>
-
-      {/* Filters & Search */}
-      <div className="flex flex-col md:flex-row gap-4">
-        <div className="flex-1 relative">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-outline" />
-          <input 
-            type="text" 
-            placeholder="Pesquisar por nome, email ou área..." 
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-11 pr-4 py-3 bg-surface-container-low border border-outline-variant/20 rounded-2xl focus:ring-2 focus:ring-secondary/20 focus:border-secondary transition-all outline-none text-sm"
-          />
-        </div>
-        
-        <div className="flex flex-wrap items-center gap-2 bg-surface-container-low p-1.5 rounded-2xl border border-outline-variant/10">
-          {['todos', 'novo', 'em_atendimento', 'agendado', 'concluido'].map((f) => (
-            <button
-              key={f}
-              onClick={() => setStatusFilter(f)}
-              className={cn(
-                "px-4 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all",
-                statusFilter === f 
-                  ? "bg-secondary text-surface-container shadow-lg" 
-                  : "text-outline hover:bg-surface-container-high"
-              )}
-            >
-              {f === 'todos' ? 'Todos' : statusConfig[f]?.label || f}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Filtro por área */}
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrar por área">
-        {AREAS.map(a => {
-          const total = appointments.filter(x => !encerrado(x.status) && (a.valor === 'todas' || x.area_interesse === a.valor)).length;
-          return (
-            <button
-              key={a.valor}
-              onClick={() => setAreaFilter(a.valor)}
-              aria-pressed={areaFilter === a.valor}
-              className={cn(
-                "px-4 py-2 rounded-xl text-sm font-semibold border transition-all",
-                areaFilter === a.valor
-                  ? "bg-secondary text-surface border-secondary"
-                  : "text-on-surface-variant border-outline-variant/40 hover:bg-surface-container-high"
-              )}
-            >
-              {a.nome} ({total})
-            </button>
-          );
-        })}
-      </div>
-
-      {errorMsg && <p role="alert" className="p-4 rounded-xl border border-error/40 bg-error/10 text-sm text-on-surface">{errorMsg}</p>}
-
-      {converting && (
-        <ConverterClienteModal
-          lead={converting}
-          onClose={() => setConverting(null)}
-          onConvertido={(leadId, clientId) => {
-            setAppointments(prev => prev.map(a => a.id === leadId ? { ...a, client_id: clientId } : a));
-            setConverting(null);
-          }}
-        />
-      )}
-
-      {/* Grid of Leads */}
-      {loading ? (
-        <div className="flex flex-col items-center justify-center py-32 space-y-4">
-          <div className="w-12 h-12 border-4 border-secondary/20 border-t-secondary rounded-full animate-spin" />
-          <p className="text-sm text-outline animate-pulse">Carregando seus atendimentos...</p>
-        </div>
-      ) : filteredAppointments.length === 0 ? (
-        <div className="bg-surface-container-low rounded-3xl border border-outline-variant/10 p-16 text-center">
-          <div className="w-16 h-16 bg-surface-container-high rounded-2xl flex items-center justify-center mx-auto mb-6">
-            <MessageSquare className="w-8 h-8 text-outline opacity-30" />
-          </div>
-          <h3 className="text-lg font-headline font-bold text-on-surface mb-2">Nenhum atendimento encontrado</h3>
-          <p className="text-sm text-on-surface-variant max-w-sm mx-auto">
-            Quando alguém preencher o formulário de contato ou agendamento no site, os dados aparecerão aqui.
-          </p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {filteredAppointments.map((lead) => {
+  const renderLead = (lead: any) => {
             const status = lead.status || 'novo';
             const config = statusConfig[status] || statusConfig['interno'];
             const StatusIcon = config.icon;
@@ -386,7 +319,8 @@ export function Atendimento() {
                     <div className={cn("absolute right-0 bottom-full mb-2 w-48 bg-surface-container rounded-xl shadow-2xl border border-outline-variant/20 overflow-hidden z-20", menuAberto !== lead.id && "hidden")}>
                       <p className="px-4 py-2 text-[10px] text-outline font-bold uppercase tracking-widest bg-surface-container-low border-b border-outline-variant/10">Mudar Status</p>
                       <button onClick={() => updateStatus(lead.id, 'em_atendimento')} className="w-full text-left px-4 py-2.5 text-xs hover:bg-surface-container-high text-on-surface transition-colors">Em Atendimento</button>
-                      <button onClick={() => updateStatus(lead.id, 'agendado')} className="w-full text-left px-4 py-2.5 text-xs hover:bg-surface-container-high text-on-surface transition-colors">Confirmar Agendamento</button>
+                      <button onClick={() => updateStatus(lead.id, 'aguardando_documentos')} className="w-full text-left px-4 py-2.5 text-xs hover:bg-surface-container-high text-on-surface transition-colors">Aguardando documentos</button>
+                      <button onClick={() => moverPara(lead, 'agendado')} className="w-full text-left px-4 py-2.5 text-xs hover:bg-surface-container-high text-on-surface transition-colors">Confirmar Agendamento</button>
                       <button onClick={() => updateStatus(lead.id, 'concluido')} className="w-full text-left px-4 py-2.5 text-xs hover:bg-surface-container-high text-on-surface transition-colors">Concluído</button>
                       <button onClick={() => updateStatus(lead.id, 'cancelado')} className="w-full text-left px-4 py-2.5 text-xs hover:bg-surface-container-high text-error transition-colors">Cancelar / Spam</button>
                     </div>
@@ -394,7 +328,146 @@ export function Atendimento() {
                 </div>
               </div>
             );
-          })}
+  };
+
+  const leadAberto = appointments.find(a => a.id === abertoId);
+
+  return (
+    <div className="space-y-8">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-surface-container-low p-6 rounded-2xl border border-outline-variant/10 shadow-sm">
+        <div>
+          <div className="flex items-center gap-3 mb-1">
+            <MessageSquare className="w-6 h-6 text-secondary" />
+            <h1 className="text-2xl font-headline font-bold text-on-surface">Gestão de Atendimento</h1>
+          </div>
+          <p className="text-on-surface-variant text-sm">
+            Gerencie contatos e agendamentos vindos do seu site e blog.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex p-1 bg-surface-container rounded-xl border border-outline-variant/20" role="group" aria-label="Forma de visualização">
+            {([['kanban', 'Kanban', Columns3], ['lista', 'Lista', List]] as const).map(([id, nome, Icone]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={visao === id}
+                onClick={() => trocarVisao(id)}
+                className={cn("flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-semibold transition-colors", visao === id ? "bg-secondary text-surface" : "text-on-surface-variant hover:bg-surface-container-high")}
+              >
+                <Icone className="w-4 h-4" /> {nome}
+              </button>
+            ))}
+          </div>
+          <button 
+            onClick={fetchAppointments}
+            className="flex items-center gap-2 px-4 py-2 bg-surface-container-high rounded-xl text-xs font-bold text-secondary hover:bg-surface-container-highest transition-all"
+          >
+            <RefreshCw className={cn("w-3.5 h-3.5", loading && "animate-spin")} />
+            Atualizar
+          </button>
+        </div>
+      </div>
+
+      {/* Filters & Search */}
+      <div className="flex flex-col md:flex-row gap-4">
+        <div className="flex-1 relative">
+          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-outline" />
+          <input 
+            type="text" 
+            placeholder="Pesquisar por nome, email ou área..." 
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-full pl-11 pr-4 py-3 bg-surface-container-low border border-outline-variant/20 rounded-2xl focus:ring-2 focus:ring-secondary/20 focus:border-secondary transition-all outline-none text-sm"
+          />
+        </div>
+        
+        {visao === 'lista' && <div className="flex flex-wrap items-center gap-2 bg-surface-container-low p-1.5 rounded-2xl border border-outline-variant/10">
+          {['todos', 'novo', 'em_atendimento', 'aguardando_documentos', 'agendado', 'concluido'].map((f) => (
+            <button
+              key={f}
+              onClick={() => setStatusFilter(f)}
+              className={cn(
+                "px-4 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all",
+                statusFilter === f 
+                  ? "bg-secondary text-surface-container shadow-lg" 
+                  : "text-outline hover:bg-surface-container-high"
+              )}
+            >
+              {f === 'todos' ? 'Todos' : statusConfig[f]?.label || f}
+            </button>
+          ))}
+        </div>}
+      </div>
+
+      {/* Filtro por área */}
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrar por área">
+        {AREAS.map(a => {
+          const total = appointments.filter(x => !encerrado(x.status) && (a.valor === 'todas' || x.area_interesse === a.valor)).length;
+          return (
+            <button
+              key={a.valor}
+              onClick={() => setAreaFilter(a.valor)}
+              aria-pressed={areaFilter === a.valor}
+              className={cn(
+                "px-4 py-2 rounded-xl text-sm font-semibold border transition-all",
+                areaFilter === a.valor
+                  ? "bg-secondary text-surface border-secondary"
+                  : "text-on-surface-variant border-outline-variant/40 hover:bg-surface-container-high"
+              )}
+            >
+              {a.nome} ({total})
+            </button>
+          );
+        })}
+      </div>
+
+      {errorMsg && <p role="alert" className="p-4 rounded-xl border border-error/40 bg-error/10 text-sm text-on-surface">{errorMsg}</p>}
+
+      {converting && (
+        <ConverterClienteModal
+          lead={converting}
+          onClose={() => setConverting(null)}
+          onConvertido={(leadId, clientId) => {
+            setAppointments(prev => prev.map(a => a.id === leadId ? { ...a, client_id: clientId } : a));
+            setConverting(null);
+          }}
+        />
+      )}
+
+      {leadAberto && (
+        <div className="fixed inset-0 z-[90] bg-surface/80 backdrop-blur-sm flex justify-center items-start overflow-y-auto p-4 md:p-10" onMouseDown={e => { if (e.target === e.currentTarget) setAbertoId(null); }}>
+          <div role="dialog" aria-modal="true" aria-label={`Atendimento de ${leadAberto.visitor_name || 'visitante'}`} className="w-full max-w-xl">
+            <div className="flex justify-end pb-2">
+              <button type="button" autoFocus onClick={() => setAbertoId(null)} className="flex items-center gap-2 px-3 py-2 rounded-xl bg-surface-container-high text-sm text-on-surface hover:bg-surface-container-highest"><X className="w-4 h-4" /> Fechar</button>
+            </div>
+            {renderLead(leadAberto)}
+          </div>
+        </div>
+      )}
+
+      {/* Grid of Leads */}
+      {loading ? (
+        <div className="flex flex-col items-center justify-center py-32 space-y-4">
+          <div className="w-12 h-12 border-4 border-secondary/20 border-t-secondary rounded-full animate-spin" />
+          <p className="text-sm text-outline animate-pulse">Carregando seus atendimentos...</p>
+        </div>
+      ) : visao === 'kanban' ? (
+        <KanbanAtendimentos leads={filteredAppointments} onMover={moverPara} onAbrir={setAbertoId} />
+      ) : filteredAppointments.length === 0 ? (
+        <div className="bg-surface-container-low rounded-3xl border border-outline-variant/10 p-16 text-center">
+          <div className="w-16 h-16 bg-surface-container-high rounded-2xl flex items-center justify-center mx-auto mb-6">
+            <MessageSquare className="w-8 h-8 text-outline opacity-30" />
+          </div>
+          <h3 className="text-lg font-headline font-bold text-on-surface mb-2">Nenhum atendimento encontrado</h3>
+          <p className="text-sm text-on-surface-variant max-w-sm mx-auto">
+            Quando alguém preencher o formulário de contato ou agendamento no site, os dados aparecerão aqui.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {filteredAppointments.map(renderLead)}
         </div>
       )}
     </div>
