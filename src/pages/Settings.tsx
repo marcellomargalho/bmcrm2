@@ -23,10 +23,12 @@ import {
   Check,
   Mail,
   Pencil,
+  Archive,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { supabase } from '@/lib/supabase';
 import { useAuthUser } from '@/lib/authContext';
+import { BackupPanel } from '@/components/BackupPanel';
 
 export function Settings() {
   const authUser = useAuthUser();
@@ -320,6 +322,7 @@ export function Settings() {
     { id: 'productivity', icon: Trophy, label: 'Produtividade', desc: 'Ranking de tarefas concluídas' },
     { id: 'intimacoes_config', icon: Bookmark, label: 'Monitoramento DJEN', desc: 'Advogado e OAB monitorados' },
     { id: 'datajud_config', icon: Database, label: 'API Datajud (CNJ)', desc: 'Chave pública de consulta' },
+    ...(isStrictAdmin ? [{ id: 'backup', icon: Archive, label: 'Backup', desc: 'Cópias de clientes e processos' }] : []),
   ];
 
   const activeCount = profiles.filter(p => p.is_approved).length;
@@ -1001,6 +1004,8 @@ export function Settings() {
               </div>
             </div>
           )}
+
+          {activeTab === 'backup' && isStrictAdmin && <BackupPanel />}
         </main>
       </div>
     </div>
