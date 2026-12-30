@@ -76,8 +76,25 @@ export function DocumentManagement() {
     }
   };
 
-  const handleDownload = (document: DocumentTemplate) => {
-    window.open(document.file_url, '_blank');
+  const handleDownload = async (document: DocumentTemplate) => {
+    // Abre a aba antes da espera para o navegador não bloquear o pop-up
+    const aba = window.open('', '_blank');
+    const filePath = decodeURIComponent(document.file_url.split('/').slice(-2).join('/'));
+    const { data, error } = await supabase.storage
+      .from('document_templates')
+      .createSignedUrl(filePath, 60);
+
+    if (error || !data?.signedUrl) {
+      aba?.close();
+      alert('Não foi possível abrir o documento. Tente novamente.');
+      return;
+    }
+    if (aba) {
+      aba.opener = null;
+      aba.location.href = data.signedUrl;
+    } else {
+      window.location.href = data.signedUrl;
+    }
   };
 
   const formatFileSize = (bytes: number) => {
